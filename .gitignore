@@ -60,3 +60,33 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+.DS_Store
+
+# Local Xcode signing and developer credentials
+Config/Local.xcconfig
+*.local.xcconfig
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.pfx
+*.cer
+*.der
+*.pem
+*.key
+*.keychain
+*.keychain-db
+.env
+.env.*
+!.env.example
+.netrc
+Secrets.xcconfig
+AuthKey_*
+
+# Local Xcode builds, exports and app data
+DerivedData/
+build/
+*.xcarchive/
+*.xcresult/
+*.xcappdata/
+Nummernheld.json

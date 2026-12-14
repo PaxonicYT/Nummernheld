@@ -1,0 +1,3 @@
+// Public default for a fresh checkout. Local overrides apply to Debug and Release.
+PRODUCT_BUNDLE_IDENTIFIER = org.example.nummernheld
+#include? "Local.xcconfig"
