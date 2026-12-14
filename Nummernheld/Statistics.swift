@@ -10,14 +10,24 @@ struct Statistics: View {
         let correct = progress.practice.values.reduce(0) { $0 + $1.correct }
         NavigationStack {
             List {
+                Section("Tagesquiz") {
+                    DailySeries(scores: progress.dailyScores)
+                }
                 Section {
                     LabeledContent("Antworten", value: "\(attempts)")
                     LabeledContent("Davon richtig", value: "\(correct)")
                     LabeledContent("Gelernt", value: "\(progress.practice.values.filter(\.mastered).count)")
-                    LabeledContent("Zum Wiederholen", value: "\(progress.practice.values.filter(\.needsReview).count)")
+                    LabeledContent("Zum Wiederholen", value: "\(progress.reviewCount)")
                     LabeledContent("Tagesquiz abgeschlossen", value: "\(progress.dailyScores.count)×")
+                } header: {
+                    Text("Training")
                 } footer: {
-                    Text("Drei richtige Antworten in Folge markieren ein Kürzel als gelernt. Fehler kommen zuerst, danach fällige Wiederholungen und neue Kürzel. Auch deine Selbsteinschätzung bei Karteikarten zählt.")
+                    Text("Ein Kürzel gilt nach drei richtigen Antworten in Folge als gelernt, wenn kein Fehler mehr offen ist. Fehler im gewählten Modus kommen zuerst, danach fällige Wiederholungen und neue Kürzel. Auch deine Selbsteinschätzung bei Karteikarten zählt.")
+                }
+                Section {
+                    NavigationLink { PrivacyNotice() } label: {
+                        Label("Datenschutzerklärung", systemImage: "hand.raised.fill")
+                    }
                 }
                 Section("Sammlung nach Bundesland") {
                     ForEach(catalog.states, id: \.self) { state in
@@ -43,5 +53,33 @@ struct Statistics: View {
             .navigationTitle("Statistik")
             .toolbar { ToolbarItem { DismissButton() } }
         }
+    }
+}
+
+private struct PrivacyNotice: View {
+    private static let paragraphs: [String] = {
+        guard let url = Bundle.main.url(forResource: "Datenschutz", withExtension: "md"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return Array(text.components(separatedBy: "\n\n").dropFirst())
+    }()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Self.paragraphs, id: \.self) { paragraph in
+                    if paragraph.hasPrefix("## ") {
+                        Text(paragraph.dropFirst(3)).heading().padding(.top, 6)
+                    } else {
+                        Text((try? AttributedString(markdown: paragraph)) ?? AttributedString(paragraph))
+                    }
+                }
+                if Self.paragraphs.isEmpty {
+                    Text("Der Datenschutzhinweis konnte nicht geladen werden.")
+                }
+            }.padding(20).frame(maxWidth: 650)
+        }
+        .background { Sky() }
+        .navigationTitle("Datenschutz")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

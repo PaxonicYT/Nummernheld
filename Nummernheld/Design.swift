@@ -117,3 +117,13 @@ extension Plate {
         return Text(hint)
     }
 }
+
+extension View {
+    func saveErrorAlert(_ failed: Binding<Bool>) -> some View {
+        alert("Änderung nicht gespeichert", isPresented: failed) {
+            Button("OK") {}
+        } message: {
+            Text("Dein bisheriger Stand bleibt erhalten. Prüfe den freien Speicherplatz und versuche es erneut.")
+        }
+    }
+}

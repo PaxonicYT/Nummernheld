@@ -15,6 +15,7 @@ struct Quiz: View {
     @State private var flipped = false
     @State private var mistakes: [Question] = []
     @State private var stop = false
+    @State private var saveFailed = false
 
     private var finished: Bool { index == round.questions.count }
 
@@ -44,12 +45,10 @@ struct Quiz: View {
                         } else if question.mode == .cards && flipped {
                             HStack {
                                 Button("Nochmal", systemImage: "arrow.uturn.backward") {
-                                    record(question, correct: false)
-                                    advance()
+                                    if record(question, correct: false) { advance() }
                                 }.buttonStyle(.glass)
                                 Button("Gewusst", systemImage: "checkmark") {
-                                    record(question, correct: true)
-                                    advance()
+                                    if record(question, correct: true) { advance() }
                                 }.buttonStyle(.glassProminent)
                             }.font(.headline).controlSize(.large).padding()
                         }
@@ -65,18 +64,34 @@ struct Quiz: View {
                     }
                 }
             }
+            .saveErrorAlert($saveFailed)
             .confirmationDialog("Runde beenden?", isPresented: $stop, titleVisibility: .visible) {
                 Button("Runde beenden", role: .destructive) { dismiss() }
             } message: { Text("Deine bisherigen Antworten bleiben gespeichert.") }
         }
     }
 
-    private func record(_ question: Question, correct: Bool, credited: Plate? = nil) {
-        if !correct { mistakes.append(question) }
-        journal.answer((credited ?? question.plate).code, correct: correct)
-        if let day = round.day, index == round.questions.count - 1 {
-            journal.finishDaily(day, score: round.questions.count - mistakes.count)
+    private func record(_ question: Question, correct: Bool, acceptedCode: String? = nil) -> Bool {
+        let score = round.questions.count - mistakes.count - (correct ? 0 : 1)
+        let dailyResult = index == round.questions.count - 1 ? round.day.map { ($0, score) } : nil
+        do {
+            try journal.answer(question.plate.code, mode: question.mode, correct: correct,
+                               acceptedCode: acceptedCode, dailyResult: dailyResult)
+            if !correct { mistakes.append(question) }
+            return true
+        } catch {
+            saveFailed = true
+            return false
         }
+    }
+
+    private func submit(_ value: String, for question: Question) {
+        guard choice == nil else { return }
+        let acceptedCode = question.matchingCode(value)?.code
+        let correct = question.mode == .map
+            ? question.acceptsDistrict(value)
+            : value == question.answer || acceptedCode != nil
+        if record(question, correct: correct, acceptedCode: acceptedCode) { choice = value }
     }
 
     private func advance() {
@@ -91,11 +106,22 @@ struct Quiz: View {
             ProgressView(value: Double(index + 1), total: Double(round.questions.count))
             Text("\(index + 1) / \(round.questions.count)").font(.subheadline.bold()).monospacedDigit()
         }
+        if q.mode == .map {
+            MapExercise(question: q, choice: choice) { submit($0, for: q) }
+                .id(q.id)
+        } else {
+            standardExercise(q)
+        }
+    }
+
+    @ViewBuilder private func standardExercise(_ q: Question) -> some View {
         Text(q.mode.prompt).font(.title2.bold()).multilineTextAlignment(.center)
         VStack(spacing: 18) {
             if q.mode == .code {
                 Text(q.plate.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
-                if q.plate.kind != .regional {
+                if let hint = q.districtHint {
+                    Text(hint).font(.subheadline).multilineTextAlignment(.center)
+                } else if q.plate.kind != .regional {
                     Text(q.plate.kind.title).font(.subheadline).foregroundStyle(.secondary)
                 }
             } else {
@@ -154,24 +180,20 @@ struct Quiz: View {
         } else {
             let code = input.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let valid = (1...3).contains(code.count)
-            let submit = {
+            let checkInput = {
                 guard valid, choice == nil else { return }
-                let match = q.matchingCode(code)
-                choice = code
-                record(q, correct: match != nil, credited: match)
+                submit(code, for: q)
             }
             TextField("Kürzel", text: $input)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
                 .multilineTextAlignment(.center).font(.title.bold())
                 .padding().panel()
-                .submitLabel(.done).onSubmit(submit)
-            PrimaryAction(title: "Prüfen", symbol: "checkmark", action: submit)
+                .submitLabel(.done).onSubmit(checkInput)
+            PrimaryAction(title: "Prüfen", symbol: "checkmark", action: checkInput)
                 .disabled(!valid)
             Button("Auflösen und als Fehler merken") {
-                guard choice == nil else { return }
-                choice = "–"
-                record(q, correct: false)
+                submit("–", for: q)
             }.font(.subheadline)
         }
     }
@@ -183,9 +205,7 @@ struct Quiz: View {
                 let active = choice != nil && (choice == option || right)
                 let color: Color = right ? .mintInk : .red
                 Button {
-                    guard choice == nil else { return }
-                    choice = option
-                    record(q, correct: right)
+                    submit(option, for: q)
                 } label: {
                     HStack(spacing: 10) {
                         if q.mode == .code {
@@ -226,6 +246,9 @@ struct Quiz: View {
             Text("Runde geschafft!").font(.largeTitle.bold())
             Text("\(round.questions.count - mistakes.count) von \(round.questions.count) richtig")
                 .font(.title2.bold()).foregroundStyle(Color.brand)
+            if round.day != nil {
+                DailySeries(scores: journal.progress.dailyScores).padding().panel()
+            }
             if !mistakes.isEmpty {
                 PrimaryAction(title: "Fehler wiederholen", symbol: "arrow.clockwise") {
                     let questions = mistakes.shuffled().map {
@@ -235,10 +258,13 @@ struct Quiz: View {
                     index = 0
                     mistakes = []
                 }
-                ForEach(mistakes, id: \.plate.code) { question in
+                ForEach(mistakes) { question in
                     HStack {
                         PlateSign(code: question.plate.code)
-                        Text(question.plate.name).font(.headline)
+                        VStack(alignment: .leading) {
+                            Text(question.plate.name).font(.headline)
+                            Text(question.mode.title).font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                     }.padding().panel()
                 }

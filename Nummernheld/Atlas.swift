@@ -4,14 +4,10 @@ struct District: Identifiable {
     let id: String
     let name: String
     let path: Path
-
-    private struct ShapeData: Decodable {
-        let id, name: String
-        let rings: [[Int]]
-    }
+    let marker: CGPoint
 
     static let all: [District] = {
-        let data: [ShapeData] = Catalog.load("Kreise", from: Bundle.main.resourceURL!)
+        let data: [DistrictShape] = Catalog.load("Kreise", from: Bundle.main.resourceURL!)
         return data.map { district in
             var path = Path()
             for ring in district.rings {
@@ -21,7 +17,7 @@ struct District: Identifiable {
                 }
                 path.closeSubpath()
             }
-            return District(id: district.id, name: district.name, path: path)
+            return District(id: district.id, name: district.name, path: path, marker: district.marker)
         }
     }()
 }
@@ -109,6 +105,7 @@ private struct DistrictList: View {
 struct DistrictMap: View {
     let highlights: Set<String>
     let interactive: Bool
+    var selectedID: String?
     var select: (District) -> Void = { _ in }
     @Environment(\.colorScheme) var scheme
     @State private var zoom: CGFloat = 1
@@ -132,16 +129,18 @@ struct DistrictMap: View {
                 let empty = scheme == .light ? Color(red: 0.68, green: 0.79, blue: 0.93) : Color(red: 0.18, green: 0.31, blue: 0.47)
                 for district in District.all {
                     let hit = highlights.contains(district.id)
-                    ctx.fill(district.path, with: .color(hit ? .mintInk : empty), style: FillStyle(eoFill: true))
+                    let selected = district.id == selectedID
+                    let color: Color = hit ? .mintInk : selected ? (highlights.isEmpty ? .brand : .red) : empty
+                    ctx.fill(district.path, with: .color(color), style: FillStyle(eoFill: true))
                     ctx.stroke(district.path, with: .color(.white.opacity(scheme == .light ? 0.92 : 0.5)),
                                lineWidth: (interactive ? 0.8 : 0.28) / scale)
                 }
-                if !interactive {
-                    for d in District.all where highlights.contains(d.id) {
-                        let box = d.path.boundingRect
+                if !interactive || selectedID != nil {
+                    for d in District.all where highlights.contains(d.id) || selectedID == d.id {
                         let r = 3.5 / scale
-                        let dot = Path(ellipseIn: CGRect(x: box.midX - r, y: box.midY - r, width: 2*r, height: 2*r))
-                        ctx.fill(dot, with: .color(.brand))
+                        let dot = Path(ellipseIn: CGRect(x: d.marker.x - r, y: d.marker.y - r, width: 2*r, height: 2*r))
+                        let color: Color = highlights.contains(d.id) ? .mintInk : highlights.isEmpty ? .brand : .red
+                        ctx.fill(dot, with: .color(color))
                         ctx.stroke(dot, with: .color(.white), lineWidth: 1 / scale)
                     }
                 }
@@ -157,7 +156,7 @@ struct DistrictMap: View {
             }.onEnded { value in
                 offset = bounded(CGSize(width: offset.width + value.translation.width,
                                         height: offset.height + value.translation.height), size: size)
-            })
+            }, isEnabled: zoom > 1)
             .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in
                 state = value.magnification
             }.onEnded { value in

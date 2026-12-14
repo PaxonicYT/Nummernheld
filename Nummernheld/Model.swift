@@ -69,7 +69,9 @@ struct Catalog {
         regional = plates.filter { $0.kind == .regional }
         states = Set(regional.flatMap(\.states)).sorted()
         terms = byCode.mapValues { plate in
-            Self.normalized(([plate.code, plate.name, plate.region, plate.mnemonic ?? ""] + plate.districts).joined(separator: " "))
+            // The municipality after "ohne" is explicitly excluded from this district.
+            let included = plate.districts.map { $0.components(separatedBy: " ohne ")[0] }
+            return Self.normalized(([plate.code, plate.name, plate.region, plate.mnemonic ?? ""] + included).joined(separator: " "))
         }
     }
 
@@ -107,14 +109,19 @@ struct Practice: Codable {
     var correct = 0
     var streak = 0
     var last = Date.distantPast
-    var mastered: Bool { streak >= 3 }
-    var needsReview: Bool { attempts > 0 && streak == 0 }
+    // Older files only recorded the streak. Preserve their original review behavior.
+    var pendingModes: Set<Mode>?
+    var reviews: Set<Mode> { pendingModes ?? (attempts > 0 && streak == 0 ? [.origin] : []) }
+    var mastered: Bool { streak >= 3 && !needsReview }
+    var needsReview: Bool { !reviews.isEmpty }
 
-    func priority(at now: Date) -> Int {
-        if needsReview { return 0 }
+    func priority(at now: Date, mode: Mode, calendar: Calendar = .init(identifier: .gregorian)) -> Int {
+        if reviews.contains(mode) { return 0 }
         if attempts == 0 { return 2 }
-        let days = [0, 1, 3, 7, 14, 30][min(streak, 5)]
-        return now.timeIntervalSince(last) >= Double(days * 86400) ? 1 : 3
+        let days = [1, 1, 3, 7, 14, 30][min(max(streak, 0), 5)]
+        let start = calendar.startOfDay(for: last)
+        let elapsed = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: now))
+        return (elapsed.day ?? 0) >= days ? 1 : 3
     }
 }
 
@@ -122,6 +129,7 @@ struct ProgressData: Codable {
     var discoveries: [String: Discovery] = [:]
     var practice: [String: Practice] = [:]
     var dailyScores: [String: Int] = [:]
+    var reviewCount: Int { practice.values.reduce(0) { $0 + $1.reviews.count } }
 }
 
 @Observable final class Journal {
@@ -142,33 +150,41 @@ struct ProgressData: Codable {
         }
     }
 
-    func discover(_ code: String, entry: Discovery?) {
-        progress.discoveries[code] = entry
-        save()
+    func discover(_ code: String, entry: Discovery?) throws {
+        try update { $0.discoveries[code] = entry }
     }
 
-    func answer(_ code: String, correct: Bool) {
-        var item = progress.practice[code, default: Practice()]
-        item.attempts += 1
-        item.correct += correct ? 1 : 0
-        item.streak = correct ? item.streak + 1 : 0
-        item.last = .now
-        progress.practice[code] = item
-        save()
-    }
-
-    func finishDaily(_ day: String, score: Int) {
-        progress.dailyScores[day] = max(score, progress.dailyScores[day, default: 0])
-        save()
-    }
-
-    private func save() {
-        do {
-            guard canWrite else { throw CocoaError(.fileWriteUnknown) }
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(progress).write(to: url, options: .atomic)
-        } catch {
-            self.error = "Die Änderung ist nur bis zum Schließen der App verfügbar. Bitte prüfe den freien Speicherplatz und die Datendatei."
+    func answer(_ target: String, mode: Mode, correct: Bool, acceptedCode: String? = nil,
+                dailyResult: (day: String, score: Int)? = nil) throws {
+        try update { next in
+            // Count a valid alternative once, but resolve the question that was asked.
+            let code = correct && mode == .code ? (acceptedCode ?? target) : target
+            if code != target, var original = next.practice[target], original.reviews.contains(mode) {
+                original.pendingModes = original.reviews.subtracting([mode])
+                next.practice[target] = original
+            }
+            var item = next.practice[code, default: Practice()]
+            var pending = item.reviews
+            if correct { pending.remove(mode) } else { pending.insert(mode) }
+            item.pendingModes = pending
+            item.attempts += 1
+            item.correct += correct ? 1 : 0
+            item.streak = correct ? item.streak + 1 : 0
+            item.last = .now
+            next.practice[code] = item
+            if let (day, score) = dailyResult {
+                next.dailyScores[day] = max(score, next.dailyScores[day, default: 0])
+            }
         }
+    }
+
+    // Publish the new state only once the entire change is on disk.
+    private func update(_ change: (inout ProgressData) -> Void) throws {
+        guard canWrite else { throw CocoaError(.fileWriteUnknown) }
+        var next = progress
+        change(&next)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(next).write(to: url, options: .atomic)
+        progress = next
     }
 }

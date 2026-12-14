@@ -173,6 +173,7 @@ struct PlateDetails: View {
     @Environment(Journal.self) private var journal
     @State private var edit = false
     @State private var remove = false
+    @State private var saveFailed = false
     var body: some View {
         let discovery = journal.progress.discoveries[plate.code]
         NavigationStack {
@@ -225,8 +226,12 @@ struct PlateDetails: View {
             }
             .sheet(isPresented: $edit) { DiscoveryForm(plate: plate) {} }
             .confirmationDialog("Sichtung von \(plate.code) löschen?", isPresented: $remove, titleVisibility: .visible) {
-                Button("Entfernen", role: .destructive) { journal.discover(plate.code, entry: nil) }
+                Button("Entfernen", role: .destructive) {
+                    do { try journal.discover(plate.code, entry: nil) }
+                    catch { saveFailed = true }
+                }
             }
+            .saveErrorAlert($saveFailed)
         }
     }
 }
@@ -237,6 +242,7 @@ private struct DiscoveryForm: View {
     @Environment(Journal.self) private var journal
     @Environment(\.dismiss) private var dismiss
     @State private var draft = Discovery()
+    @State private var saveFailed = false
 
     var body: some View {
         NavigationStack {
@@ -257,12 +263,15 @@ private struct DiscoveryForm: View {
                 ToolbarItem(placement: .cancellationAction) { DismissButton() }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Speichern", systemImage: "checkmark") {
-                        journal.discover(plate.id, entry: draft)
-                        dismiss()
-                        onSave()
+                        do {
+                            try journal.discover(plate.id, entry: draft)
+                            dismiss()
+                            onSave()
+                        } catch { saveFailed = true }
                     }
                 }
             }
+            .saveErrorAlert($saveFailed)
             .onAppear { draft = journal.progress.discoveries[plate.id] ?? Discovery() }
         }
         .presentationDetents([.medium, .large])

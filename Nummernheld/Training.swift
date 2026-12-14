@@ -1,10 +1,19 @@
 import Foundation
 
-enum Mode: String, CaseIterable {
-    case origin = "Orte raten"
-    case code = "Kürzel raten"
-    case state = "Bundesländer"
-    case cards = "Karteikarten"
+enum Mode: String, CaseIterable, Codable {
+    case origin, code, state, cards, map
+
+    var regionalOnly: Bool { self == .map || self == .state }
+
+    var title: String {
+        switch self {
+        case .origin: "Orte raten"
+        case .code: "Kürzel raten"
+        case .state: "Bundesländer"
+        case .cards: "Karteikarten"
+        case .map: "Kartenquiz"
+        }
+    }
 
     var subtitle: String {
         switch self {
@@ -12,6 +21,7 @@ enum Mode: String, CaseIterable {
         case .code: "Vom Ort zum Schild"
         case .state: "Das Land zuordnen"
         case .cards: "Im eigenen Tempo"
+        case .map: "Finde den Kreis auf der Karte"
         }
     }
 
@@ -21,19 +31,50 @@ enum Mode: String, CaseIterable {
         case .code: "Welches Kürzel passt?"
         case .state: "In welchem Bundesland wird dieses Kürzel vergeben?"
         case .cards: "Kennst du die Bedeutung?"
+        case .map: "Woher kommt dieses Kürzel?"
         }
     }
 }
 
-struct Question {
+enum TrainingScope: Hashable {
+    case germany, state(String), special, historic, collection
+
+    var title: String {
+        switch self {
+        case .germany: "Deutschland"
+        case .state(let name): name
+        case .special: "Sonderzeichen"
+        case .historic: "Historisch"
+        case .collection: "Meine Sammlung"
+        }
+    }
+
+    func plates(in catalog: Catalog, progress: ProgressData) -> [Plate] {
+        switch self {
+        case .germany: catalog.regional
+        case .state(let name): catalog.regional.filter { $0.states.contains(name) }
+        case .special: catalog.plates.filter { $0.kind == .special }
+        case .historic: catalog.plates.filter { $0.kind == .historic }
+        case .collection: catalog.plates.filter { progress.discoveries[$0.code] != nil }
+        }
+    }
+}
+
+struct Question: Identifiable {
+    let id = UUID()
     let plate: Plate
     let mode: Mode
     let answer: String
     let options: [String]
+    let districtHint: String?
 
     init(_ plate: Plate, mode: Mode, catalog: Catalog, pool: [Plate]) {
         self.plate = plate
         self.mode = mode
+        let ambiguous = mode == .code && catalog.regional.contains {
+            $0.name == plate.name && $0.districts != plate.districts && $0.kind == plate.kind
+        }
+        districtHint = ambiguous ? plate.districts.joined(separator: " · ") : nil
         let correct: String
         var other: [String] = []
         switch mode {
@@ -43,11 +84,11 @@ struct Question {
         case .code, .origin:
             correct = mode == .code ? plate.code : plate.name
             other = Self.alternatives(for: plate, mode: mode, catalog: catalog, pool: pool)
-        case .cards:
+        case .map, .cards:
             correct = plate.name
         }
         answer = correct
-        options = ([correct] + other.prefix(3)).shuffled()
+        options = mode == .map || mode == .cards ? [] : ([correct] + other.prefix(3)).shuffled()
     }
 
     // Free entry can produce a valid second code that wasn't in the four choices.
@@ -55,9 +96,13 @@ struct Question {
         let code = input.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard mode == .code, let submitted = catalog.byCode[code],
               submitted.kind == plate.kind else { return nil }
-        if submitted.name == plate.name { return submitted }
+        if submitted.name == plate.name && submitted.districts == plate.districts { return submitted }
         if Set([submitted.code, plate.code]) == ["M", "MUC"] { return submitted }
         return nil
+    }
+
+    func acceptsDistrict(_ id: String) -> Bool {
+        mode == .map && plate.areas.contains(id)
     }
 
     private static func alternatives(for target: Plate, mode: Mode, catalog: Catalog, pool: [Plate]) -> [String] {
@@ -126,8 +171,8 @@ struct Round: Identifiable {
     let questions: [Question]
     var day: String?
 
-    static func today(_ now: Date = .now) -> String {
-        let c = Calendar(identifier: .gregorian).dateComponents(in: .current, from: now)
+    static func today(_ now: Date = .now, calendar: Calendar = .init(identifier: .gregorian)) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: now)
         return String(format: "%04d%02d%02d", c.year!, c.month!, c.day!)
     }
 
@@ -146,13 +191,67 @@ struct Round: Identifiable {
         }, day: day)
     }
 
+    static func review(progress: ProgressData, catalog: Catalog = .shared) -> Round {
+        let pending = progress.practice.flatMap { code, item -> [(Plate, Mode)] in
+            guard let plate = catalog.byCode[code] else { return [] }
+            return item.reviews.compactMap { mode in
+                if mode.regionalOnly && plate.kind != .regional { return nil }
+                return (plate, mode)
+            }
+        }
+        let questions = pending.shuffled().prefix(10).map {
+            Question($0.0, mode: $0.1, catalog: catalog, pool: catalog.plates)
+        }
+        return Round(title: "Fehler üben", questions: questions)
+    }
+
     static func practice(_ mode: Mode, pool: [Plate], progress: ProgressData,
                          title: String? = nil, catalog: Catalog = .shared) -> Round {
         let now = Date()
-        func rank(_ p: Plate) -> Int { progress.practice[p.id, default: Practice()].priority(at: now) }
-        let selected = pool.shuffled().sorted { rank($0) < rank($1) }.prefix(10)
-        return Round(title: title ?? mode.rawValue, questions: selected.map {
-            Question($0, mode: mode, catalog: catalog, pool: pool)
+        let candidates = mode.regionalOnly ? pool.filter { $0.kind == .regional } : pool
+        let ranked = candidates.shuffled().map { plate in
+            (plate, progress.practice[plate.id, default: Practice()].priority(at: now, mode: mode))
+        }
+        let selected = ranked.sorted { $0.1 < $1.1 }.prefix(10)
+        return Round(title: title ?? mode.title, questions: selected.map {
+            Question($0.0, mode: mode, catalog: catalog, pool: pool)
         })
+    }
+}
+
+struct DailyHistory {
+    struct Day: Identifiable {
+        let date: Date
+        let score: Int?
+        var id: Date { date }
+    }
+
+    let week: [Day]
+    let current: Int
+    let record: Int
+
+    init(scores: [String: Int], now: Date = .now, calendar: Calendar = .init(identifier: .gregorian)) {
+        let today = calendar.startOfDay(for: now)
+        week = (-6...0).map { offset in
+            let date = calendar.date(byAdding: .day, value: offset, to: today)!
+            return Day(date: date, score: scores[Round.today(date, calendar: calendar)])
+        }
+
+        // Use the local calendar for adjacency, including 23- and 25-hour days.
+        var previous: Date?
+        var run = 0, longest = 0
+        for key in scores.keys.sorted() {
+            guard key.count == 8, let year = Int(key.prefix(4)), let month = Int(key.dropFirst(4).prefix(2)),
+                  let day = Int(key.suffix(2)),
+                  let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
+                  date <= today, Round.today(date, calendar: calendar) == key else { continue }
+            let consecutive = previous.map { calendar.dateComponents([.day], from: $0, to: date).day == 1 }
+            run = consecutive == true ? run + 1 : 1
+            longest = max(longest, run)
+            previous = date
+        }
+        // Today's quiz is still available, so yesterday's run remains active.
+        current = week.suffix(2).contains { $0.score != nil } ? run : 0
+        record = longest
     }
 }
